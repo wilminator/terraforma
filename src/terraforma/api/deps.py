@@ -248,7 +248,7 @@ AdminAccount = Annotated[Account, Depends(admin_account)]
 
 
 def client_address(request: HTTPConnection) -> str:
-    """The caller's IP (behind the NAS's proxy, uvicorn's --proxy-headers sets it from X-Forwarded-For)."""
+    """The caller's IP (behind a proxy, ProxyHopsMiddleware sets it from X-Forwarded-For when `trusted_proxy_hops` says to)."""
     return request.client.host if request.client else "unknown"
 
 

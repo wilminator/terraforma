@@ -13,6 +13,8 @@ instead: only pages from this site may open one.
 
 import hmac
 import secrets
+from collections.abc import MutableMapping
+from typing import Any
 
 from fastapi import HTTPException, Request, status
 from itsdangerous import SignatureExpired, TimestampSigner
@@ -82,3 +84,35 @@ def same_origin(connection: HTTPConnection) -> bool:
         return False
     host = connection.headers.get("host", "")
     return origin.split("://", 1)[-1] == host
+
+
+class ProxyHopsMiddleware:
+    """Takes the caller's address from the proxy in front of the game, trusting exactly ``hops`` proxies and no more.
+
+    Each proxy appends the address it saw to ``X-Forwarded-For`` (or, like Caddy with ``header_up X-Forwarded-For {client_ip}``,
+    replaces the header with the one address it vouches for). Anything a player writes into the header comes first, so only the
+    entries from the right can be trusted: with ``hops`` proxies in front, the caller is the ``hops``-th entry from the right.
+    ``X-Forwarded-Proto`` is read the same way. With ``hops`` at 0 nothing is trusted and the address is the connection's own.
+    A header with fewer entries than ``hops`` is not what the proxies would have sent, so it is ignored.
+    """
+
+    def __init__(self, app, hops: int):
+        self.app, self.hops = app, hops
+
+    async def __call__(self, scope: MutableMapping[str, Any], receive, send) -> None:
+        if self.hops > 0 and scope["type"] in {"http", "websocket"}:
+            headers = {name: value for name, value in scope["headers"]}
+            forwarded = self._entry(headers.get(b"x-forwarded-for"))
+            if forwarded:
+                scope["client"] = (forwarded, 0)
+            proto = self._entry(headers.get(b"x-forwarded-proto"))
+            if proto in {"http", "https"}:
+                scope["scheme"] = proto if scope["type"] == "http" else {"http": "ws", "https": "wss"}[proto]
+        await self.app(scope, receive, send)
+
+    def _entry(self, header: bytes | None) -> str | None:
+        """The ``hops``-th entry from the right of a comma-separated header, or None when it has fewer."""
+        if not header:
+            return None
+        entries = [entry.strip() for entry in header.decode("latin-1").split(",")]
+        return entries[-self.hops] or None if len(entries) >= self.hops else None
