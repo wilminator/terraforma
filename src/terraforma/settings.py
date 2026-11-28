@@ -207,6 +207,10 @@ class Settings(Redacted):
     session_secret: str = Field(min_length=32)
     # Send the session cookie over HTTPS only. Off only for local dev.
     secure_cookies: bool = True
+    # How many proxies sit in front of the game and are trusted to say who is calling (X-Forwarded-For, X-Forwarded-Proto). 0: none, the
+    # address is the connection's own (right for development). The NAS stacks set 1: Caddy replaces X-Forwarded-For with the real address.
+    # Rate limits are by address, so a wrong number here either lumps every player together or lets a player pick their own address.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
     # How long a login lasts, in seconds.
     session_max_age: int = 60 * 60 * 24 * 14
     # The address players reach the game at, for links in emails.

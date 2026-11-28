@@ -22,7 +22,7 @@ from .accounts.external_routes import router as external_router
 from .accounts.routes import router as account_router
 from .accounts.twofa_routes import admin_router, router as twofa_router
 from .accounts.tokens import Tokens
-from .api.security import TolerantSessionMiddleware
+from .api.security import ProxyHopsMiddleware, TolerantSessionMiddleware
 from .names.screen import build_screener
 from .db.session import make_engine, make_sessionmaker
 from .fights import live
@@ -174,6 +174,8 @@ def create_app(settings: Settings, game: Game | None = None, *, mailer: Mailer |
         same_site="lax",
         https_only=settings.secure_cookies,
     )
+    # Added last, so it runs first: everything after it sees the caller's real address.
+    app.add_middleware(ProxyHopsMiddleware, hops=settings.trusted_proxy_hops)
     app.include_router(account_router)
     app.include_router(twofa_router)
     app.include_router(admin_router)

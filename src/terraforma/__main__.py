@@ -150,8 +150,9 @@ def serve(factory: str) -> None:
         print(error)
         sys.exit(1)
     print("Database is ready.")
-    # Behind the NAS's HTTPS proxy: trust its X-Forwarded-For / -Proto.
-    uvicorn.run(factory, factory=True, host="0.0.0.0", port=8000, proxy_headers=True, forwarded_allow_ips="*")
+    # Uvicorn's own proxy handling is off: with a trusted address of "*" it believes the first X-Forwarded-For entry, which a player can
+    # write. The app trusts exactly `trusted_proxy_hops` proxies instead (ProxyHopsMiddleware).
+    uvicorn.run(factory, factory=True, host="0.0.0.0", port=8000, proxy_headers=False)
 
 
 def main(argv: list[str]) -> int:
