@@ -20,7 +20,7 @@ from pathlib import Path
 from . import keys, models  # noqa: F401  (models: every encrypted column is registered)
 from .db.schema import SchemaOutdated, ensure_schema, reset_schema
 from .db.session import make_engine, make_sessionmaker
-from .settings import load_settings
+from .settings import SettingsError, load_settings
 
 DEFAULT_APP = "terraforma.devserver:app"
 
@@ -155,6 +155,14 @@ def serve(factory: str) -> None:
 
 
 def main(argv: list[str]) -> int:
+    try:
+        return run(argv)
+    except SettingsError as error:  # a settings file that can't be used: say why (never a value from it) and stop, without a traceback
+        print(error)
+        return 1
+
+
+def run(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
     if command == "create-tables":
         try:

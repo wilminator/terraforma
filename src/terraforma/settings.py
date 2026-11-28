@@ -1,9 +1,14 @@
 """Settings, read from a TOML file.
 
-The NAS the game runs on may not pass environment variables or Docker
-secrets to the container, so everything comes from one file:
-``settings.toml`` in the working directory, or the path in
-``TERRAFORMA_SETTINGS`` where the environment does work.
+Everything comes from one file: ``settings.toml`` in the working directory,
+or the file at the path in ``TERRAFORMA_SETTINGS``. The file holds secrets
+(the session secret, the database password, mail and provider keys), so it is
+meant to be delivered as a secrets file: mounted read-only into the container
+(a bind mount or a Compose secret), owned by root, readable by the user the
+game runs as, never in git. The engine only ever reads it, and never prints
+anything that is in it: a problem is reported as what is wrong and where, with
+no value (``SettingsError``), and the settings objects hide their values when
+printed.
 
     database_url = "postgresql+asyncpg://terraforma:secret@db/terraforma"
     session_secret = "a long random string"
@@ -30,12 +35,25 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .addons import ADDON_KEY
 
 
-class MailSettings(BaseModel):
+class SettingsError(Exception):
+    """The settings file can't be used. The message says what is wrong and where, and never shows a value from the file."""
+
+
+class Redacted(BaseModel):
+    """A settings section whose values never appear when it is printed or logged (they include secrets)."""
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(...)"
+
+    __str__ = __repr__
+
+
+class MailSettings(Redacted):
     """Outgoing mail (Cloudflare: port 465, implicit TLS, an API key as username and password)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -52,7 +70,7 @@ class MailSettings(BaseModel):
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 
 
-class OidcClient(BaseModel):
+class OidcClient(Redacted):
     """A site allowed to sign players in with this game (see README, "The engine as a sign-in provider")."""
 
     model_config = ConfigDict(extra="forbid")
@@ -92,7 +110,7 @@ def _web_address(value: str, setting: str) -> str:
     return value
 
 
-class ExternalProvider(BaseModel):
+class ExternalProvider(Redacted):
     """One provider players may sign in with. ``kind`` says how it talks:
 
     ``oidc`` (the default): any OpenID Connect provider (Google, Microsoft, ...). Needs ``issuer``, ``client_id`` and ``client_secret``.
@@ -178,7 +196,7 @@ class ExternalProvider(BaseModel):
         return self
 
 
-class Settings(BaseModel):
+class Settings(Redacted):
     # A misspelled setting is an error, not silently ignored.
     model_config = ConfigDict(extra="forbid")
 
@@ -271,7 +289,38 @@ class Settings(BaseModel):
         return values
 
 
+def _problems(error: ValidationError) -> str:
+    """One line for each thing wrong: the setting's name and what is wrong with it, never the value that was given."""
+    lines = []
+    for problem in error.errors(include_input=False, include_url=False, include_context=False):
+        name = ".".join(str(part) for part in problem["loc"]) or "(the file)"
+        lines.append(f"  {name}: {problem['msg']}")
+    return "\n".join(lines)
+
+
 def load_settings(path: str | os.PathLike | None = None) -> Settings:
+    """Read the settings file. Anything wrong raises ``SettingsError``, whose message holds no value from the file."""
     path = Path(path or os.environ.get("TERRAFORMA_SETTINGS", "settings.toml"))
-    with path.open("rb") as file:
-        return Settings(**tomllib.load(file))
+    # `from None` throughout: the original error (pydantic's quotes the value it refused) must not appear in a traceback or a log.
+    try:
+        with path.open("rb") as file:
+            document = tomllib.load(file)
+    except FileNotFoundError:
+        raise SettingsError(f"There is no settings file at {path}. A secrets file has to be mounted there (or named in TERRAFORMA_SETTINGS).") from None
+    except IsADirectoryError:
+        raise SettingsError(
+            f"{path} is a directory, not a file. A file mounted into the container whose source does not exist on the host shows up like this: "
+            "put the settings file in place first."
+        ) from None
+    except PermissionError:
+        raise SettingsError(f"The settings file {path} can't be read: permission denied. It must be readable by the user the game runs as.") from None
+    except tomllib.TOMLDecodeError as error:
+        raise SettingsError(f"The settings file {path} is not valid TOML: {error}. (Its contents are not shown: it holds secrets.)") from None
+    except UnicodeDecodeError:
+        raise SettingsError(f"The settings file {path} is not UTF-8 text.") from None
+    except OSError as error:
+        raise SettingsError(f"The settings file {path} can't be read ({error.strerror or type(error).__name__}).") from None
+    try:
+        return Settings(**document)
+    except ValidationError as error:
+        raise SettingsError(f"The settings file {path} has {error.error_count()} problem(s). The values are not shown: the file holds secrets.\n{_problems(error)}") from None

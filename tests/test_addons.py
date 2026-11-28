@@ -3,7 +3,6 @@
 import json
 
 import pytest
-from pydantic import ValidationError
 from sqlalchemy import select
 from starlette.testclient import TestClient
 
@@ -12,7 +11,7 @@ from terraforma.app import create_app
 from terraforma.content.models import Item
 from terraforma.example import GAME as EXAMPLE
 from terraforma.game import Game
-from terraforma.settings import load_settings
+from terraforma.settings import SettingsError, load_settings
 
 from .helpers import expect
 from .test_settings import write
@@ -56,7 +55,7 @@ def test_the_settings_list_addons_by_key(tmp_path):
 
 @pytest.mark.parametrize("listed", ['["Monster Pack"]', '["x"]', '["1pack"]', '["pack", "pack"]', '["../pack"]'])
 def test_a_bad_or_repeated_addon_key_in_the_settings_is_refused(tmp_path, listed):
-    with pytest.raises(ValidationError):
+    with pytest.raises(SettingsError, match="addons"):
         load_settings(write(tmp_path, 'session_secret = "' + "x" * 32 + f'"\naddons = {listed}\n'))
 
 
