@@ -1,7 +1,7 @@
 """An account the sign-in provider has blocked (the shared account service's ban or suspension).
 
 The provider's ``account-suspended`` message ``{sub, kind, until}`` blocks the person's account; ``account-reinstated`` lifts it. A block
-ends by itself too: when ``until`` passes, or when the provider signs the person in with a token issued after the block began (it would
+ends by itself too (except an ``age_hold``, whose ``until`` is its deletion date): when ``until`` passes, or when the provider signs the person in with a token issued after the block began (it would
 not have, were the block still on, so a lifting message must have been missed).
 
 While blocked: every login of the account ends and none works by any method (``api.security.refuse_if_suspended``), the person's names
@@ -20,7 +20,11 @@ from ..heroes.models import Hero, Team
 from ..models import Account, BlockHidden
 from ..monsterplay.models import MonsterVolunteer
 
-KINDS = ("ban", "suspended")
+KINDS = ("ban", "suspended", "age_hold")
+#: An ``age_hold`` is the provider's hold on an account whose device said the player is under 13: its ``until`` is when the provider will
+#: delete the account (and tell us with ``account-deleted``), not when the hold ends, so it never ends by the clock. Only ``account-reinstated``
+#: (a parent cleared a mistaken signal) lifts it.
+HOLD = "age_hold"
 #: A number this large is a Unix time in seconds; a smaller one is seconds from now (thirty years of seconds is not a ban's length).
 EPOCH_SINCE = 1_000_000_000
 _OWNED = (("hero", Hero), ("team", Team))
@@ -65,7 +69,7 @@ async def block(db: AsyncSession, account: Account, provider: str, kind: str, un
         account.suspended_at = now
     account.suspended_by = provider
     account.suspended_kind = kind if kind in KINDS else "suspended"
-    account.suspended_until = until_of(until, now)
+    account.suspended_until = None if account.suspended_kind == HOLD else until_of(until, now)
     account.session_version += 1  # every login, on every device, ends
     await _hide_names(db, account)
     await db.execute(delete(MonsterVolunteer).where(MonsterVolunteer.account_id == account.id))

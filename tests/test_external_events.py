@@ -365,6 +365,21 @@ def test_a_permanent_ban_has_no_end_and_a_short_until_counts_from_now(client, id
     assert the_account(client)[1:3] == ("suspended", None)
 
 
+def test_an_age_hold_never_ends_by_the_clock_because_its_until_is_the_deletion_date(client, idp, later):
+    new_player(client, idp)
+    expect(post(client, block("age_hold", until=wallclock.timestamp() + 14 * 86400)), 200)
+    _, kind, until, *_ = the_account(client)
+    assert (kind, until) == ("age_hold", None)
+    from terraforma.housekeeping import ended_account_blocks
+    from terraforma.testing import in_app_db
+
+    later(15 * 86400)  # past the deletion date: the provider's account-deleted message, not the clock, ends this
+    assert in_app_db(client, lambda db: ended_account_blocks(db, wallclock.timestamp(), client.app.state.settings)) == 0
+    assert the_account(client)[0] == "fake"
+    expect(post(client, event(events={REINSTATED: {"sub": SUBJECT}})), 200)  # a parent cleared a mistaken signal
+    assert the_account(client)[0] is None
+
+
 def test_a_block_whose_end_has_passed_is_lifted_at_the_next_login(client, idp, later):
     from .test_external_signin import PASSWORD
 
