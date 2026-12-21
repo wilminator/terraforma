@@ -84,16 +84,37 @@ UNLINKED = f"{ISSUER}/events/account-unlinked"
 
 
 @pytest.mark.parametrize("kind", [DELETED, UNLINKED], ids=["deleted", "unlinked"])
-def test_a_known_person_is_answered_500_until_their_data_can_be_erased(client, idp, kind):
-    """A 200 says "everything is deleted" and the provider forgets the message, so it must wait for an erase. The link stays: a replay finds the person by it."""
+def test_a_known_person_is_erased_before_the_200(client, idp, kind):
+    """A 200 says "everything is deleted" and the provider forgets the message, so it comes only once the erase is committed."""
+    from sqlalchemy import func, select
+
+    from terraforma.models import Account
+    from terraforma.testing import in_app_db
+
     new_player(client, idp)
     assert logged_in(client) and identities_in_db(client) == [("fake", SUBJECT, "kim@example.com")]
-    assert expect(post(client, event(events={kind: {"sub": SUBJECT}})), 500).json()["ok"] is False
-    assert identities_in_db(client) == [("fake", SUBJECT, "kim@example.com")]
+    assert expect(post(client, event(events={kind: {"sub": SUBJECT}})), 200).json() == {"ok": True}
+    assert identities_in_db(client) == []
+    assert in_app_db(client, lambda db: db.scalar(select(func.count()).select_from(Account))) == 0
+    assert not logged_in(client)
+    expect(post(client, event(events={kind: {"sub": SUBJECT}})), 200)  # asked again (the provider retries): nobody left, still 200
+
+
+def test_an_admin_is_never_erased_by_a_message_alone(client, idp):
+    from sqlalchemy import select
+
+    from terraforma.models import Account
+    from terraforma.testing import in_app_db
+
+    new_player(client, idp)
+
+    async def promote(db):
+        (await db.scalar(select(Account))).is_admin = True
+
+    in_app_db(client, promote)
+    assert expect(post(client, event()), 500).json()["ok"] is False
+    assert identities_in_db(client) == [("fake", SUBJECT, "kim@example.com")]  # the link stays, so a replay finds the person
     assert not logged_in(client)  # but their logins end
-    # asked again (the provider retries), the answer is the same
-    expect(post(client, event(events={kind: {"sub": SUBJECT}})), 500)
-    assert identities_in_db(client) == [("fake", SUBJECT, "kim@example.com")]
 
 
 @pytest.mark.parametrize("kind", [DELETED, UNLINKED], ids=["deleted", "unlinked"])

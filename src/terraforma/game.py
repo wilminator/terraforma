@@ -106,3 +106,8 @@ class Game:
     sign_in: SignIn = field(default_factory=SignIn)
     # Where a new team starts: the engine's hub, unless the game offers places to pick from (the capitals).
     start: Start = field(default_factory=Start)
+    # Deleting a person's data: when the sign-in provider says a person deleted their account, the engine erases everything it holds for them
+    # (``accounts.erase``). A game that keeps its own rows about a person lists an eraser here for each kind: an async function
+    # ``(session, erasing)`` that deletes them, where ``erasing`` (``accounts.erase.Erasing``) has the ``account_id``, ``team_ids`` and ``hero_ids``
+    # being erased. They run first, while the teams and heroes are still there. A game that stores account data and lists none leaves it behind.
+    erasers: tuple = ()

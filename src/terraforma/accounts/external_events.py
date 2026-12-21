@@ -13,9 +13,8 @@ The token is checked against the provider's published signing keys (found by the
 one of ``ALGORITHMS``, never ``none`` or a shared-secret one), and its issuer, audience (this site's ``client_id``) and expiry.
 The token must carry a ``jti`` (the provider's one-per-message id); it is not remembered, because acting on a message twice is the same as once. Only the events ``<issuer>/events/account-deleted``, ``account-unlinked``, ``account-suspended`` and ``account-reinstated`` are understood; a token with any other event is accepted and ignored.
 
-What a deletion does here: nothing is deleted yet. The account service wants a 200 only once everything the site holds for the person is gone, and
-this site has no routine that erases it, so for a person it knows the answer is 500 (their logins end, the link to the provider stays so a
-replay can find them). An erase that answers 200 comes with its own slice.
+What a deletion does here: the person is erased (``accounts.erase``) and the answer is 200 once that is committed; a person nobody here knows is
+answered 200 too. If the erase can't finish yet (an admin account, a deposit that has nowhere to go) the answer is 500 and nothing is deleted.
 """
 
 import logging
@@ -29,7 +28,7 @@ from sqlalchemy import func, select
 from ..api.deps import Db, client_address
 from ..heroes.models import Team
 from ..models import Account
-from . import blocks, oidc, ratelimit, service
+from . import blocks, erase, oidc, ratelimit, service
 from .common import Strict, limited
 from .external_routes import provider_of
 
@@ -108,15 +107,15 @@ def subject_of(events: object, key: str) -> str | None:
 
 @router.post("/{name}/events")
 async def events(name: str, body: EventRequest, request: Request, db: Db) -> Response:
-    """The provider's messages about a person: suspended or reinstated (acted on), deleted or unlinked (not erased yet), anything else (ignored).
+    """The provider's messages about a person: suspended or reinstated, deleted or unlinked (acted on), anything else (ignored).
 
     ``account-suspended``: the person's logins end and no login works by any method (password, provider, remembered browser) until
     ``account-reinstated`` from the same provider lifts it; nothing is deleted. Both answer 200, also for a person nobody here knows.
 
-    ``account-deleted`` and ``account-unlinked`` mean "delete everything you hold for this person", and the answer 200 says that is done and
-    committed, after which the provider forgets the message. The engine has no erase yet, so for a person it knows the answer is 500 (the
-    provider retries for about three days, then alerts its operator, who can replay the message once the erase exists) and nothing is
-    deleted: the link stays, because the link is how a replay finds the person. Their logins do end.
+    ``account-deleted`` and ``account-unlinked`` mean "delete everything you hold for this person": the person is erased (``accounts.erase``) and
+    the answer 200 says that is done and committed, after which the provider forgets the message. When the erase can't finish (an admin account,
+    a deposit or parcel that can't go back to its owner yet) nothing is deleted and the answer is 500: the provider retries for about three days,
+    then alerts its operator. Their logins end either way.
     """
     claims, where = await checked(name, body.token, request)
     events = claims.get("events")
@@ -125,7 +124,7 @@ async def events(name: str, body: EventRequest, request: Request, db: Db) -> Res
     block = events.get(issuer + SUSPENDED) if suspended is not None and isinstance(events, dict) else {}
     reinstated = subject_of(events, issuer + REINSTATED)
     erasing = subject_of(events, issuer + DELETED) or subject_of(events, issuer + UNLINKED)
-    refuse = False
+    erase_list: list[Account] = []
     for subject, kind in ((suspended, "suspend"), (reinstated, "reinstate"), (erasing, "erase")):
         if subject is None:
             continue
@@ -139,10 +138,15 @@ async def events(name: str, body: EventRequest, request: Request, db: Db) -> Res
             if account.suspended_by == name:  # only the provider that blocked it lifts it
                 await blocks.lift(db, account)
         else:
-            account.session_version += 1
-            refuse = True
-    if refuse:
-        return JSONResponse({"ok": False, "reason": "erasing a person's data is not built yet"}, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            account.session_version += 1  # their logins end whatever happens next
+            erase_list.append(account)
+    for account in erase_list:
+        try:
+            async with db.begin_nested():  # all of it or none of it
+                await erase.erase(db, account, request.app.state.game)
+        except erase.EraseError as error:
+            log.error("could not erase account %s yet: %s", account.id, error)
+            return JSONResponse({"ok": False, "reason": str(error)}, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
     return JSONResponse({"ok": True})
 
 
