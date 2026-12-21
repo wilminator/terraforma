@@ -84,16 +84,37 @@ UNLINKED = f"{ISSUER}/events/account-unlinked"
 
 
 @pytest.mark.parametrize("kind", [DELETED, UNLINKED], ids=["deleted", "unlinked"])
-def test_a_known_person_is_answered_500_until_their_data_can_be_erased(client, idp, kind):
-    """A 200 says "everything is deleted" and the provider forgets the message, so it must wait for an erase. The link stays: a replay finds the person by it."""
+def test_a_known_person_is_erased_before_the_200(client, idp, kind):
+    """A 200 says "everything is deleted" and the provider forgets the message, so it comes only once the erase is committed."""
+    from sqlalchemy import func, select
+
+    from terraforma.models import Account
+    from terraforma.testing import in_app_db
+
     new_player(client, idp)
     assert logged_in(client) and identities_in_db(client) == [("fake", SUBJECT, "kim@example.com")]
-    assert expect(post(client, event(events={kind: {"sub": SUBJECT}})), 500).json()["ok"] is False
-    assert identities_in_db(client) == [("fake", SUBJECT, "kim@example.com")]
+    assert expect(post(client, event(events={kind: {"sub": SUBJECT}})), 200).json() == {"ok": True}
+    assert identities_in_db(client) == []
+    assert in_app_db(client, lambda db: db.scalar(select(func.count()).select_from(Account))) == 0
+    assert not logged_in(client)
+    expect(post(client, event(events={kind: {"sub": SUBJECT}})), 200)  # asked again (the provider retries): nobody left, still 200
+
+
+def test_an_admin_is_never_erased_by_a_message_alone(client, idp):
+    from sqlalchemy import select
+
+    from terraforma.models import Account
+    from terraforma.testing import in_app_db
+
+    new_player(client, idp)
+
+    async def promote(db):
+        (await db.scalar(select(Account))).is_admin = True
+
+    in_app_db(client, promote)
+    assert expect(post(client, event()), 500).json()["ok"] is False
+    assert identities_in_db(client) == [("fake", SUBJECT, "kim@example.com")]  # the link stays, so a replay finds the person
     assert not logged_in(client)  # but their logins end
-    # asked again (the provider retries), the answer is the same
-    expect(post(client, event(events={kind: {"sub": SUBJECT}})), 500)
-    assert identities_in_db(client) == [("fake", SUBJECT, "kim@example.com")]
 
 
 @pytest.mark.parametrize("kind", [DELETED, UNLINKED], ids=["deleted", "unlinked"])
@@ -363,6 +384,21 @@ def test_a_permanent_ban_has_no_end_and_a_short_until_counts_from_now(client, id
     assert kind == "suspended" and 800 < until.timestamp() - wallclock.timestamp() < 1000
     expect(post(client, block("something-new", until="soon")), 200)  # unknown kinds and strange ends are not refusals
     assert the_account(client)[1:3] == ("suspended", None)
+
+
+def test_an_age_hold_never_ends_by_the_clock_because_its_until_is_the_deletion_date(client, idp, later):
+    new_player(client, idp)
+    expect(post(client, block("age_hold", until=wallclock.timestamp() + 14 * 86400)), 200)
+    _, kind, until, *_ = the_account(client)
+    assert (kind, until) == ("age_hold", None)
+    from terraforma.housekeeping import ended_account_blocks
+    from terraforma.testing import in_app_db
+
+    later(15 * 86400)  # past the deletion date: the provider's account-deleted message, not the clock, ends this
+    assert in_app_db(client, lambda db: ended_account_blocks(db, wallclock.timestamp(), client.app.state.settings)) == 0
+    assert the_account(client)[0] == "fake"
+    expect(post(client, event(events={REINSTATED: {"sub": SUBJECT}})), 200)  # a parent cleared a mistaken signal
+    assert the_account(client)[0] is None
 
 
 def test_a_block_whose_end_has_passed_is_lifted_at_the_next_login(client, idp, later):

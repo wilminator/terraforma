@@ -132,7 +132,7 @@ class Account(Timestamps, Base):
     # The sign-in provider (its name in settings.toml) that suspended this account, or None. A suspended account has no login by any method
     # (password, provider, remembered browser) until that provider reinstates it; its data stays. Only the account service decides this.
     suspended_by: Mapped[str | None] = mapped_column(String(32))
-    # What the provider said when it blocked the account: "ban" or "suspended", when the block began, and when it ends (None: it does not).
+    # What the provider said when it blocked the account: "ban", "suspended" or "age_hold", when the block began, and when it ends (None: it does not).
     suspended_kind: Mapped[str | None] = mapped_column(String(12))
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     suspended_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
